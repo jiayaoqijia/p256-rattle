@@ -1,0 +1,203 @@
+// Copyright 2026 The p256-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Public keys and signatures as bytes, and verifying, with the names of `p256::ecdsa`
+
+use crate::points::{affine_of, decompress};
+use crate::{N, N_HALF, P, curve, has_x, signed_point};
+use std::marker::Model;
+use word::U256;
+
+ghost { from Rattle.core.specs.Numbers.Bits use of_big_endian };
+ghost { from Rattle.weierstrass.specs use Point, affine };
+
+/// What went wrong isn't said, as in the Rust crate.
+#[derive(Clone, Copy)]
+pub struct Error;
+
+/// A public key: a point of the curve other than infinity. A contract sees the point.
+#[derive(Clone, Copy)]
+pub struct VerifyingKey {
+    x: U256,
+    y: U256,
+    ghost x_below: { x < specs.p },
+    ghost y_below: { y < specs.p },
+}
+
+impl Model for VerifyingKey {
+    ghost Value = { Point };
+    ghost VerifyingKey = { λ x y. affine x y };
+}
+
+/// A signature: two numbers r and s from 1 to N - 1. A contract sees the pair.
+#[derive(Clone, Copy)]
+pub struct Signature {
+    r: U256,
+    s: U256,
+    ghost r_some: { 0 < r },
+    ghost r_below: { r < specs.n },
+    ghost s_some: { 0 < s },
+    ghost s_below: { s < specs.n },
+}
+
+impl Model for Signature {
+    ghost Value = { ℕ × ℕ };
+    ghost Signature = { λ r s. (r, s) };
+}
+
+/// The number that a hash is: its first 32 bytes, the highest first, or all if it is shorter
+fn hash_number(prehash: &[u8]) -> U256
+    ensures { result ≡ specs.hash_number prehash.now }
+{
+    if prehash.len() >= 32 {
+        return U256::read(prehash, 0);
+    }
+    if prehash.len() == 0 {
+        return U256::from_u64(0);
+    }
+    U256::read_padded(prehash, U256::from_u64(0)).shift_right(8 * (32 - prehash.len()) as u32)
+}
+
+/// The key that these bytes are, if they are one
+fn decode(bytes: &[u8]) -> Option<VerifyingKey>
+    ensures { result ≡ specs.decode bytes.now }
+{
+    if bytes.len() == 65 && bytes[0] == 4 {
+        let x = U256::read(bytes, 1);
+        let y = U256::read(bytes, 33);
+        if !x.is_below(P) || !y.is_below(P) {
+            return None;
+        }
+        let curve = curve();
+        if !curve.contains(affine_of(&curve, x, y)) {
+            return None;
+        }
+        return Some(VerifyingKey { x, y });
+    }
+    if bytes.len() == 33 && (bytes[0] == 2 || bytes[0] == 3) {
+        let x = U256::read(bytes, 1);
+        if !x.is_below(P) {
+            return None;
+        }
+        let curve = curve();
+        let f = curve.field();
+        f.bounded();
+        return match decompress(&curve, x, bytes[0] == 3) {
+            Some(q) => Some(VerifyingKey { x: f.number(q.x()), y: f.number(q.y()) }),
+            None => None,
+        };
+    }
+    None
+}
+
+impl VerifyingKey {
+    /// Reads a point as SEC 1 writes it: 33 bytes that start with 02 or 03, or 65 bytes that start with 04.
+    pub fn from_sec1_bytes(bytes: &[u8]) -> Result<VerifyingKey, Error>
+        ensures ok { (key : _) → result ≡ Ok key → specs.decode bytes.now ≡ Some key }
+        ensures err { (error : _) → result ≡ Err error → specs.decode bytes.now ≡ None }
+    {
+        match decode(bytes) {
+            Some(key) => Ok(key),
+            None => Err(Error),
+        }
+    }
+
+    /// The 33 bytes of SEC 1 with compression
+    pub fn to_sec1_bytes(&self) -> [u8; 33]
+        ensures { result ≡ specs.compressed self.now }
+    {
+        let mut bytes = [0; 33];
+        bytes[0] = 2 + self.y.low_byte() % 2;
+        self.x.write(&mut bytes, 1);
+        bytes
+    }
+
+    /// The 65 bytes of SEC 1 without compression
+    pub fn to_uncompressed_bytes(&self) -> [u8; 65]
+        ensures { result ≡ specs.uncompressed self.now }
+    {
+        let mut bytes = [0; 65];
+        bytes[0] = 4;
+        self.x.write(&mut bytes, 1);
+        self.y.write(&mut bytes, 33);
+        bytes
+    }
+
+    /// Whether the signature is one of this key for a hash. Of a hash longer than 32 bytes only the first 32 count.
+    fn is_valid(&self, prehash: &[u8], signature: &Signature) -> bool
+        ensures {
+            result ≡ specs.valid (specs.hash_number prehash.now) signature.now.0 signature.now.1 self.now
+        }
+    {
+        let curve = curve();
+        let q = affine_of(&curve, self.x, self.y);
+        has_x(&curve, signed_point(&curve, hash_number(prehash), signature.r, signature.s, q), signature.r)
+    }
+
+    /// `Ok` if the signature is one of this key for a hash, and `Err` if not. Of a hash longer than 32 bytes only the
+    /// first 32 count, as SEC 1 says. The s may be high, as in the Rust crate.
+    pub fn verify_prehash(&self, prehash: &[u8], signature: &Signature) -> Result<(), Error>
+        ensures ok {
+            (it : _) → result ≡ Ok it
+              → specs.valid (specs.hash_number prehash.now) signature.now.0 signature.now.1 self.now ≡ true
+        }
+        ensures err {
+            (error : _) → result ≡ Err error
+              → specs.valid (specs.hash_number prehash.now) signature.now.0 signature.now.1 self.now ≡ false
+        }
+    {
+        if self.is_valid(prehash, signature) { Ok(()) } else { Err(Error) }
+    }
+}
+
+/// The signature that 64 bytes are, if they are one
+fn read_signature(bytes: &[u8; 64]) -> Option<Signature>
+    ensures { result ≡ specs.signature bytes.now }
+{
+    let r = U256::read(bytes, 0);
+    let s = U256::read(bytes, 32);
+    if r.is_zero() || !r.is_below(N) || s.is_zero() || !s.is_below(N) {
+        return None;
+    }
+    Some(Signature { r, s })
+}
+
+impl Signature {
+    /// The signature of 64 bytes, r and then s, unless one of them is 0, or N or more
+    pub fn from_bytes(bytes: &[u8; 64]) -> Result<Signature, Error>
+        ensures ok { (it : _) → result ≡ Ok it → specs.signature bytes.now ≡ Some it }
+        ensures err { (error : _) → result ≡ Err error → specs.signature bytes.now ≡ None }
+    {
+        match read_signature(bytes) {
+            Some(it) => Ok(it),
+            None => Err(Error),
+        }
+    }
+
+    /// The same for a slice, which has to have 64 bytes
+    pub fn from_slice(bytes: &[u8]) -> Result<Signature, Error>
+        ensures ok { (it : _) → result ≡ Ok it → specs.signature_slice bytes.now ≡ Some it }
+        ensures err { (error : _) → result ≡ Err error → specs.signature_slice bytes.now ≡ None }
+    {
+        match bytes.as_array::<64>() {
+            Some(bytes) => Signature::from_bytes(bytes),
+            None => Err(Error),
+        }
+    }
+
+    pub fn to_bytes(&self) -> [u8; 64]
+        ensures { result ≡ specs.signature_bytes self.now.0 self.now.1 }
+    {
+        let mut bytes = [0; 64];
+        self.r.write(&mut bytes, 0);
+        self.s.write(&mut bytes, 32);
+        bytes
+    }
+
+    /// The same signature with a low s: N - s if s is above N / 2
+    pub fn normalize_s(&self) -> Signature
+        ensures { result ≡ (self.now.0, specs.normalized self.now.1) }
+    {
+        if N_HALF.is_below(self.s) { Signature { r: self.r, s: N.sub(self.s) } } else { *self }
+    }
+}

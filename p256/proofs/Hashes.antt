@@ -1,0 +1,39 @@
+-- Copyright 2026 The p256-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A hash of fewer than 32 bytes, which is read with zeros behind it and then shifted
+from RattleGenerated.Prelude use ThisTarget
+mod Hashes ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌-◌, ◌/◌, ◌^◌, ◌≤◌
+use Rattle.p256.crate.needs as needs
+from Rattle.core.specs.Numbers.Bits use of_big_endian
+from Rattle.word.specs.Lemmas.Bytes use AreBytes, bits_of_bytes, number_front
+from Rattle.word.specs.Lemmas.Reading use padded-few
+from Rattle.word.specs.Reading use padded
+from native.List use length, length-replicate, replicate, take, take_of_length-le
+from std.List use ◌++◌
+from std.Option use none-ne-some, some-injective
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+are_zeros : (n : ℕ) → AreBytes (replicate n 0)
+unfolding replicate
+are_zeros zero i x is = absurd (none-ne-some x is)
+are_zeros (suc n) zero x is = omega only (some-injective _ _ is)
+are_zeros (suc n) (suc i) x is = are_zeros n i x is
+
+pub ecdsa-hash_number-returns {𝓁} : needs.ecdsa-hash_number-returns-goal {𝓁}
+ecdsa-hash_number-returns known =
+    let bytes = known.args.prehash.now in
+    let more = 32 - length bytes in
+    let zeros = replicate more 0 in
+    let few : length bytes ≤ 32 = omega only (known.if-len-ge32.is, known.len.ensures.value) in
+    let count : length zeros ≡ more = length-replicate more 0 in
+    let places : 2 ^ (8 * (32 - known.len-3.result)) ≡ 256 ^ length zeros =
+      ap (λ it. 2 ^ (8 * (32 - it))) known.len-3.ensures.value ∙ bits_of_bytes more ∙ ap (λ it. 256 ^ it) (sym count) in
+    known.shift_right.ensures.value
+    ∙ ap (λ it. it / 2 ^ (8 * (32 - known.len-3.result)))
+        (known.read_padded.ensures.value ∙ ap (λ it. of_big_endian (padded bytes it 32)) known.from_u64-2.ensures.value
+          ∙ ap of_big_endian (padded-few bytes 0 32 few))
+    ∙ ap (λ it. of_big_endian (bytes ++ zeros) / it) places ∙ number_front bytes zeros (are_zeros more)
+    ∙ ap of_big_endian (sym (take_of_length-le bytes few))

@@ -1,0 +1,12 @@
+{
+  "name": "p256-rattle",
+  "version": "0.1.0",
+  "description": "Use p256-rattle, proved verification of ECDSA signatures on P-256 for Rattle: keys and signatures from bytes, and an exact answer by SEC 1's rules.",
+  "author": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/jiayaoqijia/p256-rattle",
+  "repository": "https://github.com/jiayaoqijia/p256-rattle"
+}

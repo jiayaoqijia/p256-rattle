@@ -1,0 +1,15 @@
+{
+  "name": "p256-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use p256-rattle, proved verification of ECDSA signatures on P-256 for Rattle: keys and signatures from bytes, and an exact answer by SEC 1's rules.",
+  "plugins": [
+    {
+      "name": "p256-rattle",
+      "source": "./",
+      "description": "Use p256-rattle, proved verification of ECDSA signatures on P-256 for Rattle: keys and signatures from bytes, and an exact answer by SEC 1's rules."
+    }
+  ]
+}

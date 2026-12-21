@@ -1,0 +1,130 @@
+-- Which signatures on the curve P-256 are valid, as SEC 1: Elliptic Curve Cryptography, version 2.0, says, and which
+-- bytes are a public key or a signature. This file is the definition that the code is proved against. The rules for
+-- adding points are in `weierstrass/specs/Lib.antt`.
+
+-- A reviewer can skip `Lemmas`.
+pub mod Lemmas
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian
+from Rattle.field.specs use minus, over, times
+from Rattle.weierstrass.specs use Curve, Point, add, affine, infinity, is_on, multiple, right_side
+from native.Bool use eqb, ltb
+from native.List use drop, length, take
+from std.Bool use Bool, cond, false, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- ---- The curve: SEC 2, version 2.0, section 2.4.2, where it is secp256r1
+
+abbrev pub p : ℕ
+p = 2 ^ 256 - 2 ^ 224 + 2 ^ 192 + 2 ^ 96 - 1
+
+-- How many points there are, infinity among them
+abbrev pub n : ℕ
+n = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551
+
+-- y^2 = x^3 - 3 x + b
+abbrev pub curve : Curve
+curve = record {
+  p = p;
+  a = p - 3;
+  b = 0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b;
+}
+
+-- Every point is a multiple of this one.
+abbrev pub G : Point
+G = affine 0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296
+      0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5
+
+-- ---- The checks of EIP-7951 on the signature (r, s) and the public key (x, y). Two zeros would mean infinity.
+abbrev pub is_allowed : (r s x y : ℕ) → Bool
+is_allowed r s x y =
+  ltb 0 r && ltb r n && (ltb 0 s && ltb s n) && (ltb x p && ltb y p) && not (eqb x 0 && eqb y 0) && is_on curve x y
+
+-- ---- SEC 1, section 4.1.4
+
+-- Steps 4 and 5, for a hash e and a public key Q: R = (e / s) G + (r / s) Q
+abbrev pub signed_point : (e r s : ℕ) → Point → Point
+signed_point e r s Q = add curve (multiple curve 256 (over n e s) G) (multiple curve 256 (over n r s) Q)
+
+-- Steps 5 to 8: R isn't infinity, and its x is r modulo n.
+abbrev pub has_x : Point → ℕ → Bool
+has_x infinity _ = false
+has_x (affine x _) r = eqb (x % n) r
+
+abbrev pub verify : (e r s x y : ℕ) → Bool
+verify e r s x y = is_allowed r s x y && has_x (signed_point e r s (affine x y)) r
+
+-- ---- The same for a public key that is a point of the curve
+
+-- A number that may be the r or the s of a signature: 1 to n - 1
+abbrev pub in_range : ℕ → Bool
+in_range k = ltb 0 k && ltb k n
+
+-- Section 4.1.4 as a whole. Step 1 is `in_range`. The public key was tested when it was read: see `decode`.
+abbrev pub valid : (e r s : ℕ) → Point → Bool
+valid e r s Q = in_range r && in_range s && has_x (signed_point e r s Q) r
+
+-- Section 4.1.4, step 3: the number e is the first 256 bits of the hash, or all if there are fewer.
+abbrev pub hash_number : List ℕ → ℕ
+hash_number hash = of_big_endian (take 32 hash)
+
+-- ---- Points as bytes: SEC 1, sections 2.3.3 and 2.3.4
+
+-- Section 2.3.3, with compression: 02 or 03 for an even or an odd y, and x in 32 bytes. Infinity is one byte.
+abbrev pub compressed : Point → List ℕ
+compressed infinity = [ 0 ]
+compressed (affine x y) = (2 + y % 2) ∷ big_endian 32 x
+
+-- Section 2.3.3, without: 04, x and y
+abbrev pub uncompressed : Point → List ℕ
+uncompressed infinity = [ 0 ]
+uncompressed (affine x y) = 4 ∷ (big_endian 32 x ++ big_endian 32 y)
+
+-- Section 2.3.4, steps 2.2 to 2.4.1: the point of the curve with this x, and with the y whose last bit is
+-- `parity`. Since p % 4 is 3, a number c that has a square root modulo p has c ^ ((p + 1) / 4) as one.
+unfoldable pub decompress : (x parity : ℕ) → Option Point
+decompress x parity =
+  let c = right_side curve x in
+  let y = c ^ ((p + 1) / 4) % p in
+  cond (eqb (times p y y) c) (some (affine x (cond (eqb (y % 2) parity) y (minus p 0 y)))) none
+
+-- The first byte, which says how a point is written
+abbrev pub tag : List ℕ → ℕ
+tag [] = 0
+tag (byte ∷ _) = byte
+
+-- Section 2.3.4, for a public key: 65 bytes that start with 04 are x and y, which have to be below p and on the
+-- curve. 33 bytes that start with 02 or 03 are x, which has to be below p and that of a point. Everything else is
+-- refused: other lengths, other first bytes, and the one byte 00 that stands for infinity.
+abbrev pub decode : List ℕ → Option Point
+decode bytes =
+  let x = of_big_endian (take 32 (drop 1 bytes)) in
+  let y = of_big_endian (take 32 (drop 33 bytes)) in
+  cond (eqb (length bytes) 65 && eqb (tag bytes) 4)
+    (cond (is_on curve x y) (some (affine x y)) none)
+    (cond (eqb (length bytes) 33 && (eqb (tag bytes) 2 || eqb (tag bytes) 3))
+      (cond (ltb x p) (decompress x (tag bytes - 2)) none)
+      none)
+
+-- That a public key Q times n is infinity (section 3.2.2.1, step 4) isn't tested. The standard asks for it only where
+-- the cofactor isn't 1. The cofactor of P-256 is 1, since n counts all points. That count isn't proved here.
+
+-- ---- Signatures as bytes: r and s, of 32 bytes each. The Rust crate has this form, and SEC 1 has none like it.
+
+abbrev pub signature : List ℕ → Option (ℕ × ℕ)
+signature bytes =
+  let r = of_big_endian (take 32 bytes) in
+  let s = of_big_endian (take 32 (drop 32 bytes)) in
+  cond (in_range r && in_range s) (some (r, s)) none
+
+abbrev pub signature_slice : List ℕ → Option (ℕ × ℕ)
+signature_slice bytes = cond (eqb (length bytes) 64) (signature bytes) none
+
+abbrev pub signature_bytes : (r s : ℕ) → List ℕ
+signature_bytes r s = big_endian 32 r ++ big_endian 32 s
+
+-- With (r, s), (r, n - s) is a signature too. This makes s at most n / 2.
+abbrev pub normalized : ℕ → ℕ
+normalized s = cond (ltb (n / 2) s) (n - s) s
